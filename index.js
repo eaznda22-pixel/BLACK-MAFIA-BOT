@@ -87,6 +87,36 @@ function getBannerAttachmentAndUrl() {
     };
 }
 
+function parseYouTubeCookiesFromEnv() {
+    const raw = process.env.YT_COOKIES;
+    if (!raw || !raw.trim()) {
+        return null;
+    }
+
+    try {
+        const parsed = JSON.parse(raw);
+
+        if (Array.isArray(parsed)) {
+            return parsed.length > 0 ? parsed : null;
+        }
+
+        if (parsed && typeof parsed === 'object') {
+            if (Array.isArray(parsed.cookies) && parsed.cookies.length > 0) {
+                return parsed.cookies;
+            }
+            if (typeof parsed.cookie === 'string' && parsed.cookie.trim()) {
+                return parsed.cookie.trim();
+            }
+        }
+
+        console.warn('YT_COOKIES format was not a non-empty JSON array; continuing without cookies.');
+        return null;
+    } catch (error) {
+        console.warn('Invalid YT_COOKIES JSON in environment variables; continuing without cookies.');
+        return null;
+    }
+}
+
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -110,28 +140,13 @@ const client = new Client({
 // MUSIC SYSTEM
 // ==========================================
 
-// YouTube cookies are read from Railway Variables (YT_COOKIES).
-// Keep this value private; never commit it to GitHub or share it in chat.
-let youtubeCookies;
-if (process.env.YT_COOKIES) {
-    try {
-        youtubeCookies = JSON.parse(process.env.YT_COOKIES);
-        if (!Array.isArray(youtubeCookies)) {
-            throw new Error('YT_COOKIES must be a JSON array.');
-        }
-    } catch (error) {
-        console.error('Invalid YT_COOKIES variable. Add the full cookies JSON array in Railway Variables.');
-        process.exit(1);
-    }
-}
+// YouTube cookies are read from Railway Variables (YT_COOKIES) using a dedicated secondary account.
+const youtubeCookies = parseYouTubeCookiesFromEnv();
+const youtubePluginOptions = youtubeCookies ? { cookies: youtubeCookies } : {};
 
 const distube = new DisTube(client, {
     plugins: [
-        new YouTubePlugin(
-            youtubeCookies && youtubeCookies.length > 0
-                ? { cookies: youtubeCookies }
-                : {}
-        )
+        new YouTubePlugin(youtubePluginOptions)
     ]
 });
 
@@ -218,6 +233,10 @@ distube.on('finish', (queue) => {
 
 distube.on('error', (error, queue) => {
     console.error('Music Error:', error);
+    const errText = String(error?.message || error || '');
+    if (errText.includes('BOT_CHECK') || errText.toLowerCase().includes('not a bot')) {
+        console.warn('YouTube BOT_CHECK triggered on server. Verify YT_COOKIES in Railway Variables using a dedicated secondary account.');
+    }
     queue?.textChannel?.send('حدث خطأ أثناء تشغيل الأغنية، تأكد من صحة الرابط أو حاول رابط آخر.').catch(() => {});
 });
 
