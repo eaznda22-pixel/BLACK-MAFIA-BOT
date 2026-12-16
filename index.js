@@ -1,3 +1,4 @@
+require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 
@@ -109,8 +110,29 @@ const client = new Client({
 // MUSIC SYSTEM
 // ==========================================
 
+// YouTube cookies are read from Railway Variables (YT_COOKIES).
+// Keep this value private; never commit it to GitHub or share it in chat.
+let youtubeCookies;
+if (process.env.YT_COOKIES) {
+    try {
+        youtubeCookies = JSON.parse(process.env.YT_COOKIES);
+        if (!Array.isArray(youtubeCookies)) {
+            throw new Error('YT_COOKIES must be a JSON array.');
+        }
+    } catch (error) {
+        console.error('Invalid YT_COOKIES variable. Add the full cookies JSON array in Railway Variables.');
+        process.exit(1);
+    }
+}
+
 const distube = new DisTube(client, {
-    plugins: [new YouTubePlugin()]
+    plugins: [
+        new YouTubePlugin(
+            youtubeCookies && youtubeCookies.length > 0
+                ? { cookies: youtubeCookies }
+                : {}
+        )
+    ]
 });
 
 function formatSongItem(song) {
@@ -191,7 +213,7 @@ distube.on('addSong', (queue, song) => {
 
 distube.on('finish', (queue) => {
     previousSongsMap.delete(queue.id);
-    queue.textChannel?.send('⏹️ انتهت الأغنية وتم إيقاف التشغيل.').catch(() => {});
+    queue.textChannel?.send('✅ انتهت قائمة الأغاني بالكامل.').catch(() => {});
 });
 
 distube.on('error', (error, queue) => {
@@ -204,11 +226,11 @@ async function playTrackNow(voiceChannel, textChannel, member, queryOrUrl) {
         throw new Error('يجب أن تدخل روم صوتي أولاً.');
     }
 
-    const existingQueue = distube.getQueue(voiceChannel.guildId);
+    // أضف الأغنية إلى آخر القائمة ولا تتخطَّ الأغنية الحالية.
+    // ينتقل DisTube تلقائياً إلى الأغنية التالية عند انتهاء الحالية.
     await distube.play(voiceChannel, queryOrUrl, {
         member,
-        textChannel,
-        skip: Boolean(existingQueue && existingQueue.songs && existingQueue.songs.length > 0)
+        textChannel
     });
 }
 
