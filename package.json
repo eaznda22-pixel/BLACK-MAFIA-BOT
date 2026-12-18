@@ -1,4 +1,5 @@
-"name": "black-mafia-bot",
+{
+  "name": "black-mafia-bot",
   "version": "1.0.0",
   "description": "BLACK MAFIA Discord Bot",
   "main": "index.js",
