@@ -39,6 +39,14 @@ const STORY_CHANNEL = 'حط-قصه-واسمعه';
 const PRAYER_CHANNEL = '🕌・مواقيت-الصلاة';
 const ADHKAR_CHANNEL = '﴿وَاذْكُر-رَبَّكَ-إِذَا-نَسِيتَ﴾';
 
+// اختياري: ضع ID الروم إذا كان اسم الروم في ديسكورد يختلف عن النص أعلاه
+const PRAYER_CHANNEL_ID = '';
+const ADHKAR_CHANNEL_ID = '';
+const STORY_CHANNEL_ID = '';
+
+// الفاصل الزمني لنشر القصص الإسلامية تلقائيًا (بالساعات)
+const STORY_INTERVAL_HOURS = 24;
+
 const LOG_CATEGORY = '⇁ 𑁔 Logs';
 const TEMP_CHANNEL = '➕ مؤقّتَ';
 
@@ -61,6 +69,23 @@ function normalizeChannelName(str = '') {
         .replace(/[\u064B-\u065F\u0670]/g, '')
         .replace(/[^\p{L}\p{N}]+/gu, '-')
         .replace(/^-+|-+$/g, '');
+}
+
+function findTextChannel(guild, channelId, channelName) {
+    if (channelId) {
+        const byId = guild.channels.cache.get(channelId);
+        if (byId && byId.type === ChannelType.GuildText) return byId;
+    }
+
+    const targetNorm = normalizeChannelName(channelName);
+    return (
+        guild.channels.cache.find(
+            channel =>
+                channel.type === ChannelType.GuildText &&
+                (channel.name === channelName ||
+                    (targetNorm && normalizeChannelName(channel.name) === targetNorm))
+        ) || null
+    );
 }
 
 function extractYouTubeUrl(text = '') {
@@ -242,7 +267,6 @@ async function playTrackNow(voiceChannel, textChannel, member, queryOrUrl) {
         throw new Error('يجب أن تدخل روم صوتي أولاً.');
     }
 
-    // يضيف الأغنية إلى نهاية القائمة ولا يتخطى الأغنية الحالية.
     await distube.play(voiceChannel, queryOrUrl, {
         member,
         textChannel
@@ -276,15 +300,56 @@ async function playPreviousSong(guildId, queue, member, textChannel) {
 }
 
 // ==========================================
-// PRAYER TIMES + ADHKAR
+// PRAYER TIMES + ADHKAR + ISLAMIC STORIES
 // ==========================================
+
+const ISLAMIC_STORIES = [
+    {
+        title: 'قصة صاحب الجنتين والعبرة من التواضع',
+        body:
+            'ذكر الله في سورة الكهف رجلًا أنعم الله عليه بجنتين مثمرتين، فاغترّ بماله وظنّ أنّه لن يزول، فذكّره صاحبه المؤمن بأنّ الفضل لله وحده.\n\n' +
+            '**العبرة:** النعمة تحتاج إلى شكر وتواضع، لا إلى غرور.'
+    },
+    {
+        title: 'قصة أصحاب الغار وصدق التوكل',
+        body:
+            'انطبقت صخرة على ثلاثة نفر داخل غار، فلم يجدوا مخرجًا إلا أن يتوسلوا إلى الله بصالح أعمالهم: برّ الوالدين، والعفّة، وأداء الأمانة، ففرّج الله عنهم.\n\n' +
+            '**العبرة:** الأعمال الصالحة الخفية مفاتيح للفرج في الشدائد.'
+    },
+    {
+        title: 'قصة الغلام والملك وحفظ العقيدة',
+        body:
+            'ثبت غلام مؤمن على توحيد الله رغم الابتلاءات، فآمن الناس جميعًا بربّه.\n\n' +
+            '**العبرة:** الثبات على الحق قد يفتح أبواب هداية لأمم كاملة.'
+    },
+    {
+        title: 'قصة التائب الذي أتمّ الله عليه المئة',
+        body:
+            'رجل قتل تسعة وتسعين نفسًا ثم سأل عن التوبة، فدلّه عالم على أن باب التوبة مفتوح وأمره بالانتقال إلى أرض صالحة، فأدركه الموت وهو سائر إلى الله.\n\n' +
+            '**العبرة:** لا ييأس المسلم من رحمة الله مهما أذنب.'
+    },
+    {
+        title: 'قصة المرأة التي دخلت النار في هرة',
+        body:
+            'حُبست هرة فلا هي أُطعمت ولا أُرسلت لتأكل من خشاش الأرض.\n\n' +
+            '**العبرة:** الرحمة بالمخلوقات جزء أصيل من الإيمان.'
+    },
+    {
+        title: 'قصة الرجل الذي سقى كلبًا ظمآن',
+        body:
+            'نزل رجل بئرًا فسقى كلبًا يلهث من العطش، فشكر الله له فغفر له.\n\n' +
+            '**العبرة:** لا تستصغر معروفًا تقدّمه ولو كان قليلًا.'
+    }
+];
 
 const prayerSent = new Set();
 const adhkarSent = new Set();
+const lastStoryIndexByGuild = new Map();
 
 let cachedPrayerDate = '';
 let cachedPrayerTimes = null;
 let islamicReminderInterval = null;
+let storyInterval = null;
 
 function getSaudiTime() {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -330,6 +395,37 @@ async function fetchPrayerTimes(today) {
     return cachedPrayerTimes;
 }
 
+function pickNextStory(guildId) {
+    const prevIndex = lastStoryIndexByGuild.get(guildId);
+    let nextIndex = Math.floor(Math.random() * ISLAMIC_STORIES.length);
+
+    if (ISLAMIC_STORIES.length > 1 && nextIndex === prevIndex) {
+        nextIndex = (prevIndex + 1) % ISLAMIC_STORIES.length;
+    }
+
+    lastStoryIndexByGuild.set(guildId, nextIndex);
+    return ISLAMIC_STORIES[nextIndex];
+}
+
+async function publishIslamicStories() {
+    for (const guild of client.guilds.cache.values()) {
+        const storyChannel = findTextChannel(guild, STORY_CHANNEL_ID, STORY_CHANNEL);
+        if (!storyChannel) continue;
+
+        const story = pickNextStory(guild.id);
+        const embed = new EmbedBuilder()
+            .setColor('#071b3a')
+            .setTitle(`📖 ${story.title}`)
+            .setDescription(story.body)
+            .setFooter({ text: `${SERVER_DISPLAY_NAME} | قصص إسلامية` })
+            .setTimestamp();
+
+        await storyChannel.send({ embeds: [embed] }).catch(error => {
+            console.error('Story Send Error:', error);
+        });
+    }
+}
+
 async function sendIslamicReminders() {
     const now = getSaudiTime();
     const today = `${now.year}-${now.month}-${now.day}`;
@@ -352,17 +448,9 @@ async function sendIslamicReminders() {
     }
 
     for (const guild of client.guilds.cache.values()) {
-        const prayerChannel = guild.channels.cache.find(channel =>
-            channel.type === ChannelType.GuildText &&
-            normalizeChannelName(channel.name) === normalizeChannelName(PRAYER_CHANNEL)
-        );
+        const prayerChannel = findTextChannel(guild, PRAYER_CHANNEL_ID, PRAYER_CHANNEL);
+        const adhkarChannel = findTextChannel(guild, ADHKAR_CHANNEL_ID, ADHKAR_CHANNEL);
 
-        const adhkarChannel = guild.channels.cache.find(channel =>
-            channel.type === ChannelType.GuildText &&
-            normalizeChannelName(channel.name) === normalizeChannelName(ADHKAR_CHANNEL)
-        );
-
-        // أذكار الصباح الساعة 9:00 بتوقيت السعودية.
         const adhkarKey = `${guild.id}-${today}`;
 
         if (adhkarChannel && currentTime === '09:00' && !adhkarSent.has(adhkarKey)) {
@@ -395,7 +483,6 @@ async function sendIslamicReminders() {
         }
     }
 
-    // تنظيف سجلات الأيام السابقة حتى لا تكبر الذاكرة.
     for (const key of prayerSent) {
         if (!key.includes(today)) prayerSent.delete(key);
     }
@@ -406,15 +493,24 @@ async function sendIslamicReminders() {
 }
 
 function startIslamicReminders() {
-    if (islamicReminderInterval) return;
-
-    sendIslamicReminders().catch(console.error);
-
-    islamicReminderInterval = setInterval(() => {
+    if (!islamicReminderInterval) {
         sendIslamicReminders().catch(console.error);
-    }, 30000);
 
-    console.log('Prayer times and Adhkar reminders started.');
+        islamicReminderInterval = setInterval(() => {
+            sendIslamicReminders().catch(console.error);
+        }, 30000);
+
+        console.log('Prayer times and Adhkar reminders started.');
+    }
+
+    if (!storyInterval && STORY_INTERVAL_HOURS > 0) {
+        const intervalMs = STORY_INTERVAL_HOURS * 60 * 60 * 1000;
+        storyInterval = setInterval(() => {
+            publishIslamicStories().catch(console.error);
+        }, intervalMs);
+
+        console.log(`Islamic stories scheduler started (every ${STORY_INTERVAL_HOURS}h).`);
+    }
 }
 
 // ==========================================
@@ -938,6 +1034,7 @@ client.on('messageCreate', async message => {
         channelName === normalizeChannelName(SONGS_CHANNEL);
 
     const isStoryChannel =
+        (STORY_CHANNEL_ID && message.channel.id === STORY_CHANNEL_ID) ||
         channelName === normalizeChannelName(STORY_CHANNEL);
 
     if (youtubeUrl && (isSongsChannel || isStoryChannel)) {
