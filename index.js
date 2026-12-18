@@ -1,1443 +1,617 @@
 require('dotenv').config();
-const fs = require('fs');
-const path = require('path');
 
 const {
     Client,
     GatewayIntentBits,
     Partials,
-    REST,
-    Routes,
-    PermissionFlagsBits,
     ChannelType,
+    PermissionFlagsBits,
+    EmbedBuilder,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    EmbedBuilder,
-    SlashCommandBuilder,
-    AttachmentBuilder,
-    MessageFlags
+    REST,
+    Routes,
+    SlashCommandBuilder
 } = require('discord.js');
 
 const { DisTube } = require('distube');
 const { YouTubePlugin } = require('@distube/youtube');
 
-// ==========================================
-// SERVER CONFIG
-// ==========================================
+const TOKEN = process.env.TOKEN;
+const CLIENT_ID = process.env.CLIENT_ID;
 
-const SERVER_DISPLAY_NAME = 'SERVER';
+const OWNER_ID = '1493231131804303360';
 
-const OWNER_ROLE = 'A³ | Owner';
-const BLACK_OWNER_ROLE = '👑 BLACK OWNER';
-const PRIVATE_ROLE = '🔒';
-
-const WELCOME_CHANNEL = '✈︎ 𑁔 Welcome';
-const SONGS_CHANNEL = '🎵 𑁔 Songs';
-const LOG_CATEGORY = '⇁ 𑁔 Logs';
-const TEMP_CHANNEL = '➕ مؤقّتَ';
-
-// إعدادات الترحيب والـ OWNER
-const OWNER_USER_ID = '1493231131804303360';
-
-// مسار الصورة المرفقة داخل مجلد البوت (أو ضع رابط صورة في CUSTOM_BANNER_URL إذا فضلت)
-const LOCAL_BANNER_PATH = path.join(__dirname, 'image_810889.jpg');
-const CUSTOM_BANNER_URL = '';
-
-// إعدادات أوامر القفل والفتح (#قفل / #فتح)
-const LOCK_ALLOWED_ROLES = [
-    // مثال: '👑 BLACK OWNER',
-    // مثال: '123456789012345678'
-];
-
-const setupInProgress = new Set();
-const previousSongsMap = new Map(); // guildId -> array of previous songs
-
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
-function normalizeChannelName(str = '') {
-    return str
-        .toLowerCase()
-        .normalize('NFKD')
-        .replace(/[\u064B-\u065F\u0670]/g, '')
-        .replace(/[^\p{L}\p{N}]+/gu, '-')
-        .replace(/^-+|-+$/g, '');
-}
-
-function extractYouTubeUrl(text = '') {
-    const match = text.match(
-        /(https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/)|youtu\.be\/)[^\s]+)/i
-    );
-    return match ? match[1] : null;
-}
-
-function getBannerAttachmentAndUrl() {
-    if (LOCAL_BANNER_PATH && fs.existsSync(LOCAL_BANNER_PATH)) {
-        const fileName = path.basename(LOCAL_BANNER_PATH);
-        const attachment = new AttachmentBuilder(LOCAL_BANNER_PATH, { name: fileName });
-        return {
-            files: [attachment],
-            imageUrl: `attachment://${fileName}`
-        };
-    }
-
-    return {
-        files: [],
-        imageUrl: CUSTOM_BANNER_URL || null
-    };
-}
-
-function parseYouTubeCookiesFromEnv() {
-    const raw = process.env.YT_COOKIES;
-    if (!raw || !raw.trim()) {
-        return null;
-    }
-
-    try {
-        const parsed = JSON.parse(raw);
-
-        if (Array.isArray(parsed)) {
-            return parsed.length > 0 ? parsed : null;
-        }
-
-        if (parsed && typeof parsed === 'object') {
-            if (Array.isArray(parsed.cookies) && parsed.cookies.length > 0) {
-                return parsed.cookies;
-            }
-            if (typeof parsed.cookie === 'string' && parsed.cookie.trim()) {
-                return parsed.cookie.trim();
-            }
-        }
-
-        console.warn('YT_COOKIES format was not a non-empty JSON array; continuing without cookies.');
-        return null;
-    } catch (error) {
-        console.warn('Invalid YT_COOKIES JSON in environment variables; continuing without cookies.');
-        return null;
-    }
-}
+const NAMES = {
+    owner: 'A³ | Owner',
+    private: '🔒',
+    welcome: '✈︎ 𑁔 Welcome',
+    songs: '🎵 𑁔 Songs',
+    story: 'حط-قصه-واسمعه-',
+    prayer: '🕌・مواقيت-الصلاة',
+    adhkar: '﴿وَاذْكُر-رَبَّكَ-إِذَا-نَسِيتَ﴾',
+    temp: '➕ مؤقّتَ',
+    logs: '⇁ 𑁔 Logs'
+};
 
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMembers,
-        GatewayIntentBits.GuildModeration,
         GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
-        GatewayIntentBits.GuildMessageReactions,
-        GatewayIntentBits.GuildInvites
+        GatewayIntentBits.GuildModeration
     ],
     partials: [
         Partials.Message,
-        Partials.Channel,
-        Partials.Reaction,
-        Partials.GuildMember
+        Partials.Channel
     ]
 });
-
-// ==========================================
-// MUSIC SYSTEM
-// ==========================================
-
-// YouTube cookies are read from Railway Variables (YT_COOKIES) using a dedicated secondary account.
-const youtubeCookies = parseYouTubeCookiesFromEnv();
-const youtubePluginOptions = youtubeCookies ? { cookies: youtubeCookies } : {};
 
 const distube = new DisTube(client, {
-    plugins: [
-        new YouTubePlugin(youtubePluginOptions)
-    ]
+    plugins: [new YouTubePlugin()]
 });
 
-function formatSongItem(song) {
-    if (!song) return '`لا يوجد`';
-    const title = song.name || 'بدون اسم';
-    if (song.url) {
-        return `[${title}](${song.url})`;
-    }
-    return `\`${title}\``;
-}
+const sentPrayer = new Set();
+const sentAdhkar = new Set();
 
-function getTrackPositionsText(guildId, queue) {
-    const history = previousSongsMap.get(guildId) || [];
-    const currentSong = queue?.songs?.[0] || null;
-    const prevSong = history.length ? history[history.length - 1] : null;
-    const nextSong = queue?.songs?.[1] || null;
-
-    return (
-        `**➡️ يمين (اللي بعدها):** ${formatSongItem(nextSong)}\n` +
-        `**⏹️ الحالة الحالية:** ${formatSongItem(currentSong)}\n` +
-        `**⬅️ يسار (اللي قبلها):** ${formatSongItem(prevSong)}`
-    );
-}
-
-distube.on('playSong', (queue, song) => {
-    const guildId = queue.id;
-    const history = previousSongsMap.get(guildId) || [];
-    if (queue.previousSongs && queue.previousSongs.length) {
-        const lastPrev = queue.previousSongs[queue.previousSongs.length - 1];
-        if (
-            lastPrev &&
-            (!history.length ||
-                history[history.length - 1]?.url !== lastPrev.url ||
-                history[history.length - 1]?.name !== lastPrev.name)
-        ) {
-            history.push(lastPrev);
-            if (history.length > 20) history.shift();
-            previousSongsMap.set(guildId, history);
-        }
-    }
-
-    const nextSong = queue.songs?.[1] || null;
-    const prevSong = history.length ? history[history.length - 1] : null;
-
-    const embed = new EmbedBuilder()
-        .setColor('#071b3a')
-        .setTitle(`🎧 ${SERVER_DISPLAY_NAME} | NOW PLAYING`)
-        .setDescription(
-            `**الأغنية:** ${formatSongItem(song)}\n` +
-            `${song.url ? `🔗 **الرابط:** ${song.url}\n` : ''}\n` +
-            `**➡️ يمين (اللي بعدها):** ${formatSongItem(nextSong)}\n` +
-            `**⬅️ يسار (اللي قبلها):** ${formatSongItem(prevSong)}`
-        )
-        .addFields(
-            { name: '⏱️ المدة', value: `\`${song.formattedDuration || 'غير معروف'}\``, inline: true },
-            { name: '👤 بواسطة', value: `${song.user || 'غير معروف'}`, inline: true },
-            { name: '🔊 الروم', value: `${queue.voiceChannel || 'غير معروف'}`, inline: true }
-        )
-        .setThumbnail(song.thumbnail || null)
-        .setFooter({ text: `${SERVER_DISPLAY_NAME} MUSIC SYSTEM` })
+function embed(title, description) {
+    return new EmbedBuilder()
+        .setColor(0x111111)
+        .setTitle(title)
+        .setDescription(description)
         .setTimestamp();
+}
 
-    queue.textChannel?.send({ embeds: [embed] }).catch(() => {});
-});
+function textChannel(guild, name) {
+    return guild.channels.cache.find(
+        c => c.type === ChannelType.GuildText && c.name === name
+    );
+}
 
-distube.on('addSong', (queue, song) => {
-    queue.textChannel?.send({
-        embeds: [
-            new EmbedBuilder()
-                .setColor('#071b3a')
-                .setDescription(
-                    `➕ تمت إضافة ${formatSongItem(song)} إلى قائمة التشغيل.` +
-                    (song.url ? `\n🔗 ${song.url}` : '')
-                )
-        ]
+function timeRiyadh() {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Riyadh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+    }).formatToParts(new Date());
+
+    const get = type => parts.find(p => p.type === type).value;
+
+    return {
+        date: `${get('year')}-${get('month')}-${get('day')}`,
+        time: `${get('hour')}:${get('minute')}`
+    };
+}
+
+async function log(guild, message) {
+    const channel = textChannel(guild, NAMES.logs);
+    if (!channel) return;
+
+    await channel.send({
+        embeds: [embed('BLACK MAFIA LOGS', message)]
     }).catch(() => {});
-});
-
-distube.on('finish', (queue) => {
-    previousSongsMap.delete(queue.id);
-    queue.textChannel?.send('✅ انتهت قائمة الأغاني بالكامل.').catch(() => {});
-});
-
-distube.on('error', (error, queue) => {
-    console.error('Music Error:', error);
-    const errText = String(error?.message || error || '');
-    if (errText.includes('BOT_CHECK') || errText.toLowerCase().includes('not a bot')) {
-        console.warn('YouTube BOT_CHECK triggered on server. Verify YT_COOKIES in Railway Variables using a dedicated secondary account.');
-    }
-    queue?.textChannel?.send('حدث خطأ أثناء تشغيل الأغنية، تأكد من صحة الرابط أو حاول رابط آخر.').catch(() => {});
-});
-
-async function playTrackNow(voiceChannel, textChannel, member, queryOrUrl) {
-    if (!voiceChannel) {
-        throw new Error('يجب أن تدخل روم صوتي أولاً.');
-    }
-
-    // أضف الأغنية إلى آخر القائمة ولا تتخطَّ الأغنية الحالية.
-    // ينتقل DisTube تلقائياً إلى الأغنية التالية عند انتهاء الحالية.
-    await distube.play(voiceChannel, queryOrUrl, {
-        member,
-        textChannel
-    });
 }
 
-async function playPreviousSong(guildId, queue, member, textChannel) {
-    const history = previousSongsMap.get(guildId) || [];
-    if (!history.length) {
-        return { ok: false, message: 'لا توجد أغنية سابقة في اليسار.' };
-    }
-
-    const prevSong = history.pop();
-    previousSongsMap.set(guildId, history);
-
-    const target = prevSong.url || prevSong.name;
-    const voiceChannel = member?.voice?.channel || queue?.voiceChannel;
-
-    if (!voiceChannel) {
-        return { ok: false, message: 'يجب أن تكون في روم صوتي.' };
-    }
-
-    await distube.play(voiceChannel, target, {
-        member,
-        textChannel,
-        skip: true
-    });
-
-    return { ok: true, message: `⬅️ تم الرجوع إلى: ${prevSong.name}` };
-}
-
-// ==========================================
-// SERVER CHANNEL LAYOUT
-// ==========================================
-
-const serverLayout = [
-    {
-        name: '⇁ 𑁔 Info',
-        channels: [
-            [WELCOME_CHANNEL, 'text'],
-            ['📣 𑁔 Announcement', 'text'],
-            ['📖 𑁔 Rules', 'text'],
-            ['🎉 𑁔 Giveaway', 'text'],
-            ['🔮 𑁔 Boost', 'text'],
-            ['🔗 𑁔 Discord · Link', 'text']
-        ]
-    },
-    {
-        name: '⇁ 𑁔 Main',
-        channels: [
-            ['💬 𑁔 Chat', 'text'],
-            ['📱 𑁔 اذكار', 'text'],
-            ['😂 𑁔 Memes', 'text'],
-            ['🖼️ 𑁔 عبارات', 'text'],
-            ['😂 𑁔 تَكْلِيجات', 'text'],
-            ['📷 𑁔 Streak', 'text'],
-            ['🚫 𑁔 Gang', 'text'],
-            ['📷 𑁔 Clips', 'text'],
-            ['🎥 𑁔 Streaming', 'text'],
-            [SONGS_CHANNEL, 'text'],
-            ['🎵 𑁔 soundcloud', 'text'],
-            ['🎥youtube 🎥', 'text']
-        ]
-    },
-    {
-        name: '☠️ 𑁔 خطف',
-        channels: [
-            ['اعلان-الخطف', 'text'],
-            ['مطلوب-خطفهم', 'text'],
-            ['ضباط', 'text'],
-            ['المباحث-العامة', 'text'],
-            ['قَطاع-الطوارئ', 'text'],
-            ['المدِيريّة-العامة-لمكافحة-المخدرات', 'text'],
-            ['وكالة-شؤون-الأفواج-الأمنيّة', 'text']
-        ]
-    },
-    {
-        name: '⇁ 𑁔 Privete 🔒',
-        private: true,
-        channels: [
-            ['🔒 𑁔 Chat', 'text'],
-            ['🔒 𑁔 Privete Room 2', 'voice']
-        ]
-    },
-    {
-        name: '⇁ 𑁔 Game 🍻',
-        channels: [
-            ['🍻 𑁔 مجلس العووو', 'text'],
-            ['🍻 𑁔 الرجاء · عدم · الازعاج', 'text'],
-            ['🍻 𑁔 مجلس السطلان و العووو', 'text'],
-            ['🚫 𑁔 الرجاء · عدم · الدخول', 'text'],
-            ['📷 𑁔 Only Cam', 'text'],
-            ['💤', 'voice']
-        ]
-    },
-    {
-        name: 'رومات مؤقّته',
-        channels: [
-            [TEMP_CHANNEL, 'voice']
-        ]
-    },
-    {
-        name: '⇁ 𑁔 Warn',
-        channels: [
-            ['‼️ 𑁔 التّقدِيم · على · مسؤول · التّحاذِير', 'text'],
-            ['‼️ 𑁔 Warn · Channel', 'text']
-        ]
-    }
-];
-
-// ==========================================
-// LOG CHANNELS
-// ==========================================
-
-const logChannels = [
-    'member-join',
-    'member-leave',
-    'member-update',
-    'nickname-log',
-    'avatar-log',
-    'message-delete',
-    'message-edit',
-    'message-bulk-delete',
-    'channel-create',
-    'channel-delete',
-    'channel-update',
-    'role-create',
-    'role-delete',
-    'role-update',
-    'member-role-update',
-    'voice-join',
-    'voice-leave',
-    'voice-move',
-    'voice-update',
-    'member-ban',
-    'member-unban',
-    'member-timeout',
-    'member-kick',
-    'server-update',
-    'invite-create',
-    'invite-delete',
-    'bot-add',
-    'emoji-create',
-    'emoji-delete',
-    'emoji-update',
-    'thread-create',
-    'thread-delete',
-    'thread-update'
-];
-
-// ==========================================
-// GENERAL HELPERS
-// ==========================================
-
-function getRole(guild, name) {
-    return guild.roles.cache.find(role => role.name === name) || null;
-}
-
-async function getOrCreateCategory(guild, name, overwrites = []) {
-    const targetNorm = normalizeChannelName(name);
-
+async function createCategory(guild, name) {
     let category = guild.channels.cache.find(
-        channel =>
-            channel.type === ChannelType.GuildCategory &&
-            (channel.name === name ||
-                (targetNorm && normalizeChannelName(channel.name) === targetNorm))
+        c => c.type === ChannelType.GuildCategory && c.name === name
     );
 
-    if (category) return category;
-
-    console.log('Creating category:', name);
-
-    try {
+    if (!category) {
         category = await guild.channels.create({
             name,
-            type: ChannelType.GuildCategory,
-            permissionOverwrites: overwrites,
-            reason: `${SERVER_DISPLAY_NAME} setup`
+            type: ChannelType.GuildCategory
         });
-
-        console.log('Created category:', name);
-        await sleep(350);
-        return category;
-    } catch (error) {
-        console.error(`Failed to create category "${name}":`, error.message);
-        return null;
     }
+
+    return category;
 }
 
-async function getOrCreateChannel(guild, name, type, parent, overwrites = []) {
-    const channelType = type === 'voice'
-        ? ChannelType.GuildVoice
-        : ChannelType.GuildText;
-
-    const targetNorm = normalizeChannelName(name);
-
+async function createText(guild, name, parent, permissionOverwrites = []) {
     let channel = guild.channels.cache.find(
-        item =>
-            item.parentId === parent.id &&
-            item.type === channelType &&
-            (item.name === name ||
-                (targetNorm && normalizeChannelName(item.name) === targetNorm))
+        c => c.type === ChannelType.GuildText && c.name === name
     );
 
-    if (channel) return channel;
-
-    console.log('Creating channel:', name);
-
-    try {
+    if (!channel) {
         channel = await guild.channels.create({
             name,
-            type: channelType,
-            parent: parent.id,
-            permissionOverwrites: overwrites,
-            reason: `${SERVER_DISPLAY_NAME} setup`
+            type: ChannelType.GuildText,
+            parent,
+            permissionOverwrites
         });
-
-        console.log('Created channel:', name);
-        await sleep(350);
-        return channel;
-    } catch (error) {
-        console.error(`Failed to create channel "${name}":`, error.message);
-        return null;
     }
+
+    return channel;
 }
 
-// ==========================================
-// PRIVATE ROOM PERMISSIONS
-// ==========================================
+async function createVoice(guild, name, parent) {
+    let channel = guild.channels.cache.find(
+        c => c.type === ChannelType.GuildVoice && c.name === name
+    );
 
-function getPrivateOverwrites(guild) {
-    const owner = getRole(guild, OWNER_ROLE);
-    const privateRole = getRole(guild, PRIVATE_ROLE);
+    if (!channel) {
+        channel = await guild.channels.create({
+            name,
+            type: ChannelType.GuildVoice,
+            parent
+        });
+    }
 
-    const overwrites = [
+    return channel;
+}
+
+async function setupServer(guild) {
+    let ownerRole = guild.roles.cache.find(r => r.name === NAMES.owner);
+
+    if (!ownerRole) {
+        ownerRole = await guild.roles.create({
+            name: NAMES.owner,
+            color: 0x111111,
+            permissions: [PermissionFlagsBits.Administrator]
+        });
+    }
+
+    let privateRole = guild.roles.cache.find(r => r.name === NAMES.private);
+
+    if (!privateRole) {
+        privateRole = await guild.roles.create({
+            name: NAMES.private,
+            color: 0x555555
+        });
+    }
+
+    const owner = await guild.members.fetch(OWNER_ID).catch(() => null);
+
+    if (owner && !owner.roles.cache.has(ownerRole.id)) {
+        await owner.roles.add(ownerRole).catch(() => {});
+    }
+
+    const info = await createCategory(guild, '⇁ 𑁔 Info');
+    const main = await createCategory(guild, '⇁ 𑁔 Main');
+    const logs = await createCategory(guild, NAMES.logs);
+    const privateCat = await createCategory(guild, '⇁ 𑁔 Privete 🔒');
+    const game = await createCategory(guild, '⇁ 𑁔 Game 🍻');
+    const temp = await createCategory(guild, 'رومات مؤقّتة');
+
+    const privatePermissions = [
         {
             id: guild.roles.everyone.id,
             deny: [PermissionFlagsBits.ViewChannel]
         },
         {
-            id: client.user.id,
-            allow: [
-                PermissionFlagsBits.ViewChannel,
-                PermissionFlagsBits.SendMessages,
-                PermissionFlagsBits.ReadMessageHistory,
-                PermissionFlagsBits.ManageChannels,
-                PermissionFlagsBits.Connect,
-                PermissionFlagsBits.Speak
-            ]
-        }
-    ];
-
-    if (owner) {
-        overwrites.push({
-            id: owner.id,
-            allow: [
-                PermissionFlagsBits.ViewChannel,
-                PermissionFlagsBits.SendMessages,
-                PermissionFlagsBits.ReadMessageHistory,
-                PermissionFlagsBits.Connect,
-                PermissionFlagsBits.Speak
-            ]
-        });
-    }
-
-    if (privateRole) {
-        overwrites.push({
             id: privateRole.id,
             allow: [
                 PermissionFlagsBits.ViewChannel,
                 PermissionFlagsBits.SendMessages,
-                PermissionFlagsBits.ReadMessageHistory,
-                PermissionFlagsBits.Connect,
-                PermissionFlagsBits.Speak
+                PermissionFlagsBits.ReadMessageHistory
             ]
-        });
-    }
-
-    return overwrites;
-}
-
-// ==========================================
-// LOG PERMISSIONS
-// ==========================================
-
-function getLogOverwrites(guild) {
-    const blackOwner = getRole(guild, BLACK_OWNER_ROLE);
-
-    const overwrites = [
+        },
         {
-            id: guild.roles.everyone.id,
-            deny: [PermissionFlagsBits.ViewChannel]
+            id: ownerRole.id,
+            allow: [PermissionFlagsBits.ViewChannel]
         },
         {
             id: client.user.id,
             allow: [
                 PermissionFlagsBits.ViewChannel,
                 PermissionFlagsBits.SendMessages,
-                PermissionFlagsBits.ReadMessageHistory,
-                PermissionFlagsBits.EmbedLinks,
                 PermissionFlagsBits.ManageChannels
             ]
         }
     ];
 
-    if (blackOwner) {
-        overwrites.push({
-            id: blackOwner.id,
+    const logPermissions = [
+        {
+            id: guild.roles.everyone.id,
+            deny: [PermissionFlagsBits.ViewChannel]
+        },
+        {
+            id: ownerRole.id,
             allow: [
                 PermissionFlagsBits.ViewChannel,
                 PermissionFlagsBits.SendMessages,
-                PermissionFlagsBits.ReadMessageHistory,
-                PermissionFlagsBits.EmbedLinks
+                PermissionFlagsBits.ReadMessageHistory
             ]
-        });
+        },
+        {
+            id: client.user.id,
+            allow: [
+                PermissionFlagsBits.ViewChannel,
+                PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.ReadMessageHistory
+            ]
+        }
+    ];
+
+    for (const name of [
+        NAMES.welcome,
+        '📢 𑁔 Announcement',
+        '📜 𑁔 Rules',
+        '🎉 𑁔 Giveaway',
+        '💎 𑁔 Boost',
+        '🌐 𑁔 Discord · Link'
+    ]) {
+        await createText(guild, name, info);
     }
 
-    return overwrites;
+    for (const name of [
+        '💬 𑁔 Chat',
+        '📱 𑁔 اذكار',
+        '😂 𑁔 Memes',
+        '💭 𑁔 عبارات',
+        'تَكْلِيجات',
+        '🔥 𑁔 Streak',
+        '☠️ 𑁔 Gang',
+        '🎬 𑁔 Clips',
+        '📺 𑁔 Streaming',
+        NAMES.songs,
+        NAMES.story,
+        NAMES.prayer,
+        NAMES.adhkar,
+        'soundcloud',
+        'youtube'
+    ]) {
+        await createText(guild, name, main);
+    }
+
+    await createText(guild, '🔒 𑁔 Chat', privateCat, privatePermissions);
+    await createText(guild, '🔒 𑁔 Privete Room 2', privateCat, privatePermissions);
+
+    for (const name of [
+        'مجلس العووو',
+        'عدم الازعاج',
+        'مجلس السطلان و العووو',
+        'عدم الدخول',
+        'Only Cam',
+        '💤'
+    ]) {
+        await createVoice(guild, name, game);
+    }
+
+    await createVoice(guild, NAMES.temp, temp);
+
+    for (const name of [
+        'member-logs',
+        'message-logs',
+        'channel-logs',
+        'role-logs',
+        'voice-logs',
+        'moderation-logs',
+        'server-logs'
+    ]) {
+        await createText(guild, name, logs, logPermissions);
+    }
+
+    await log(guild, '✅ تم إعداد رومات BLACK MAFIA.');
 }
 
-// ==========================================
-// MUSIC PANEL (3 OPTIONS UNDERNEATH + DIRECT LINK PLAY)
-// ==========================================
+async function sendWelcome(member) {
+    const channel = textChannel(member.guild, NAMES.welcome);
+    if (!channel) return;
 
-async function createMusicPanel(channel) {
-    const messages = await channel.messages.fetch({ limit: 30 });
-
-    const existing = messages.find(
-        message =>
-            message.author.id === client.user.id &&
-            message.embeds[0]?.title === `🎵 ${SERVER_DISPLAY_NAME} | MUSIC`
-    );
-
-    if (existing) return;
-
-    const banner = getBannerAttachmentAndUrl();
-    const queue = distube.getQueue(channel.guildId);
-
-    const embed = new EmbedBuilder()
-        .setColor('#071b3a')
-        .setTitle(`🎵 ${SERVER_DISPLAY_NAME} | MUSIC`)
+    const welcome = new EmbedBuilder()
+        .setColor(0x111111)
+        .setTitle('WELCOME TO AL300')
         .setDescription(
-            `ادخل روم صوتي وأرسل **رابط الأغنية من يوتيوب** هنا في الروم، وراح يبحث البوت ويشغلها لك على طول.\n` +
-            `تقدر كل شوي ترسل رابط أغنية جديدة وتغير براحتك.\n\n` +
-            `${getTrackPositionsText(channel.guildId, queue)}`
+            `أهلاً بك ${member}\n\n` +
+            `أنت العضو رقم **${member.guild.memberCount}**\n` +
+            `صاحب السيرفر: <@${OWNER_ID}>\n` +
+            `نتمنى لك وقتاً ممتعاً في BLACK MAFIA.`
         )
-        .setThumbnail(channel.guild.iconURL({ size: 256 }) || null)
-        .setFooter({ text: `${SERVER_DISPLAY_NAME} SOUND SYSTEM` })
+        .setThumbnail(member.guild.iconURL({ size: 512 }))
         .setTimestamp();
 
-    if (banner.imageUrl) {
-        embed.setImage(banner.imageUrl);
-    }
-
-    // الخيارات الثلاثة تحت: يمين (اللي بعدها) | بالنص (إيقاف الأغنية) | يسار (اللي قبلها)
-    const controlsRow = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('music_next')
-            .setLabel('اللي بعدها ➡️')
-            .setStyle(ButtonStyle.Secondary),
-
-        new ButtonBuilder()
-            .setCustomId('music_stop_song')
-            .setLabel('⏹️ إيقاف الأغنية')
-            .setStyle(ButtonStyle.Danger),
-
-        new ButtonBuilder()
-            .setCustomId('music_prev')
-            .setLabel('⬅️ اللي قبلها')
-            .setStyle(ButtonStyle.Secondary)
-    );
-
-    await channel.send({
-        embeds: [embed],
-        components: [controlsRow],
-        files: banner.files
-    });
+    await channel.send({ embeds: [welcome] }).catch(() => {});
 }
 
-// ==========================================
-// SERVER SETUP (CHANNELS ONLY)
-// ==========================================
+async function playRequest(message, url) {
+    const voice = message.member.voice.channel;
 
-async function setupServer(guild) {
-    if (setupInProgress.has(guild.id)) {
-        throw new Error('Setup is already running.');
+    if (!voice) {
+        return message.reply('❌ ادخل روم صوتي أولاً.');
     }
 
-    setupInProgress.add(guild.id);
-
     try {
-        console.log('================================');
-        console.log(`Starting ${SERVER_DISPLAY_NAME} channels setup...`);
-        console.log('================================');
-
-        await guild.channels.fetch().catch(() => {});
-
-        for (const section of serverLayout) {
-            console.log('Checking category:', section.name);
-
-            const overwrites = section.private
-                ? getPrivateOverwrites(guild)
-                : [];
-
-            const category = await getOrCreateCategory(
-                guild,
-                section.name,
-                overwrites
-            );
-
-            if (!category) continue;
-
-            for (const [channelName, channelType] of section.channels) {
-                const channelOverwrites = section.private
-                    ? getPrivateOverwrites(guild)
-                    : [];
-
-                await getOrCreateChannel(
-                    guild,
-                    channelName,
-                    channelType,
-                    category,
-                    channelOverwrites
-                );
-            }
-        }
-
-        console.log('All normal channels checked.');
-
-        const logCategory = await getOrCreateCategory(
-            guild,
-            LOG_CATEGORY,
-            getLogOverwrites(guild)
-        );
-
-        if (logCategory) {
-            for (const name of logChannels) {
-                await getOrCreateChannel(
-                    guild,
-                    name,
-                    'text',
-                    logCategory,
-                    getLogOverwrites(guild)
-                );
-            }
-        }
-
-        console.log('All log channels checked.');
-
-        const songsChannel = guild.channels.cache.find(
-            channel =>
-                channel.type === ChannelType.GuildText &&
-                (channel.name === SONGS_CHANNEL ||
-                    normalizeChannelName(channel.name) === normalizeChannelName(SONGS_CHANNEL))
-        );
-
-        if (songsChannel) {
-            await createMusicPanel(songsChannel);
-        }
-
-        console.log('================================');
-        console.log(`${SERVER_DISPLAY_NAME} channels setup completed!`);
-        console.log('================================');
-
-        return true;
-    } finally {
-        setupInProgress.delete(guild.id);
-    }
-}
-
-// ==========================================
-// LOG SYSTEM
-// ==========================================
-
-async function sendLog(guild, channelName, description) {
-    try {
-        const category = guild.channels.cache.find(
-            channel =>
-                channel.type === ChannelType.GuildCategory &&
-                channel.name === LOG_CATEGORY
-        );
-
-        if (!category) return;
-
-        const channel = guild.channels.cache.find(
-            item =>
-                item.name === channelName &&
-                item.parentId === category.id
-        );
-
-        if (!channel) return;
-
-        const embed = new EmbedBuilder()
-            .setColor('#071b3a')
-            .setDescription(description)
-            .setTimestamp();
-
-        await channel.send({ embeds: [embed] });
+        await distube.play(voice, url, {
+            member: message.member,
+            textChannel: message.channel
+        });
     } catch (error) {
-        console.error('Log Error:', error);
+        console.error(error);
+        await message.reply('❌ تعذر تشغيل الرابط.');
     }
 }
 
-// ==========================================
-// MESSAGE HANDLER (#قفل / #فتح + DIRECT LINK PLAY)
-// ==========================================
+client.once('clientReady', async () => {
+    console.log(`BLACK MAFIA ONLINE: ${client.user.tag}`);
 
-function resolveConfiguredRoles(guild) {
-    if (!Array.isArray(LOCK_ALLOWED_ROLES) || LOCK_ALLOWED_ROLES.length === 0) {
-        return [];
+    const commands = [
+        new SlashCommandBuilder()
+            .setName('setup')
+            .setDescription('إعداد سيرفر BLACK MAFIA'),
+
+        new SlashCommandBuilder()
+            .setName('panel')
+            .setDescription('لوحة تحكم الموسيقى')
+    ].map(command => command.toJSON());
+
+    if (CLIENT_ID) {
+        const rest = new REST({ version: '10' }).setToken(TOKEN);
+
+        await rest.put(
+            Routes.applicationCommands(CLIENT_ID),
+            { body: commands }
+        ).catch(console.error);
     }
 
-    return LOCK_ALLOWED_ROLES
-        .map(entry =>
-            guild.roles.cache.get(entry) ||
-            guild.roles.cache.find(r => r.name === entry)
-        )
-        .filter(Boolean);
-}
+    startIslamicReminders();
+});
+
+client.on('guildMemberAdd', async member => {
+    await sendWelcome(member);
+    await log(member.guild, `انضم عضو جديد: ${member.user.tag}`);
+});
+
+client.on('guildMemberRemove', async member => {
+    await log(member.guild, `غادر عضو: ${member.user.tag}`);
+});
 
 client.on('messageCreate', async message => {
     if (!message.guild || message.author.bot) return;
 
     const content = message.content.trim();
 
-    if (content === '#قفل' || content === '#فتح') {
-        if (!message.member?.permissions.has(PermissionFlagsBits.ManageChannels) &&
-            !message.member?.permissions.has(PermissionFlagsBits.Administrator)) {
-            return message.reply('ليس لديك صلاحية استخدام هذا الأمر.').catch(() => {});
+    if (content === '#قفل') {
+        if (!message.member.permissions.has(PermissionFlagsBits.ManageChannels)) return;
+
+        await message.channel.permissionOverwrites.edit(
+            message.guild.roles.everyone,
+            { SendMessages: false }
+        );
+
+        return message.reply('🔒 تم قفل الروم.');
+    }
+
+    if (content === '#فتح') {
+        if (!message.member.permissions.has(PermissionFlagsBits.ManageChannels)) return;
+
+        await message.channel.permissionOverwrites.edit(
+            message.guild.roles.everyone,
+            { SendMessages: true }
+        );
+
+        return message.reply('🔓 تم فتح الروم.');
+    }
+
+    const isMusic = message.channel.name === NAMES.songs;
+    const isStory = message.channel.name === NAMES.story;
+
+    const youtube = content.match(
+        /https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\/[^\s]+/i
+    );
+
+    if (youtube && (isMusic || isStory)) {
+        return playRequest(message, youtube[0]);
+    }
+
+    await log(message.guild, `رسالة من ${message.author.tag} في ${message.channel.name}`);
+});
+
+client.on('interactionCreate', async interaction => {
+    if (interaction.isChatInputCommand()) {
+        if (interaction.commandName === 'setup') {
+            if (interaction.user.id !== OWNER_ID) {
+                return interaction.reply({
+                    content: '❌ هذا الأمر للمالك فقط.',
+                    ephemeral: true
+                });
+            }
+
+            await interaction.deferReply({ ephemeral: true });
+            await setupServer(interaction.guild);
+
+            return interaction.editReply('✅ تم إعداد السيرفر.');
         }
 
-        const channel = message.channel;
-        if (!channel || channel.type !== ChannelType.GuildText) return;
+        if (interaction.commandName === 'panel') {
+            const row = new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                    .setCustomId('music_pause')
+                    .setLabel('إيقاف مؤقت')
+                    .setStyle(ButtonStyle.Secondary),
 
-        const isLock = content === '#قفل';
-        const allowedRoles = resolveConfiguredRoles(message.guild);
+                new ButtonBuilder()
+                    .setCustomId('music_resume')
+                    .setLabel('استكمال')
+                    .setStyle(ButtonStyle.Success),
 
-        try {
-            await channel.permissionOverwrites.edit(
-                message.guild.roles.everyone,
-                {
-                    SendMessages: isLock ? false : null
-                },
-                {
-                    reason: `${content} by ${message.author.tag}`
-                }
+                new ButtonBuilder()
+                    .setCustomId('music_skip')
+                    .setLabel('التالي')
+                    .setStyle(ButtonStyle.Primary),
+
+                new ButtonBuilder()
+                    .setCustomId('music_stop')
+                    .setLabel('إيقاف')
+                    .setStyle(ButtonStyle.Danger)
             );
 
-            for (const role of allowedRoles) {
-                await channel.permissionOverwrites.edit(
-                    role,
-                    {
-                        SendMessages: isLock ? true : null
-                    },
-                    {
-                        reason: `${content} role allow by ${message.author.tag}`
-                    }
-                );
-            }
-
-            await message.reply(
-                isLock
-                    ? '🔒 تم قفل الروم بنجاح.'
-                    : '🔓 تم فتح الروم بنجاح.'
-            ).catch(() => {});
-        } catch (error) {
-            console.error('Lock/Unlock Error:', error);
-            await message.reply('حدث خطأ أثناء تنفيذ الأمر، تأكد من صلاحيات البوت.').catch(() => {});
-        }
-        return;
-    }
-
-    // التشغيل المباشر عند إرسال رابط يوتيوب في روم الأغاني أو الروم الذي يحتوي على لوحة البوت
-    const youtubeUrl = extractYouTubeUrl(content);
-    const isSongsChannel =
-        message.channel.name === SONGS_CHANNEL ||
-        normalizeChannelName(message.channel.name) === normalizeChannelName(SONGS_CHANNEL);
-
-    if (youtubeUrl && isSongsChannel) {
-        const voiceChannel = message.member?.voice?.channel;
-        if (!voiceChannel) {
-            const warnMsg = await message.reply('ادخل روم صوتي أولاً عشان يشتغل الرابط على طول.').catch(() => null);
-            if (warnMsg) setTimeout(() => warnMsg.delete().catch(() => {}), 5000);
-            return;
-        }
-
-        await message.delete().catch(() => {});
-
-        try {
-            await playTrackNow(voiceChannel, message.channel, message.member, youtubeUrl);
-        } catch (error) {
-            console.error('Direct Link Play Error:', error);
-            const errMsg = await message.channel.send('تعذر تشغيل هذا الرابط من يوتيوب.').catch(() => null);
-            if (errMsg) setTimeout(() => errMsg.delete().catch(() => {}), 6000);
-        }
-    }
-});
-
-// ==========================================
-// WELCOME & MEMBER LOGS
-// ==========================================
-
-client.on('guildMemberAdd', async member => {
-    try {
-        const welcomeChannel = member.guild.channels.cache.find(
-            channel =>
-                channel.type === ChannelType.GuildText &&
-                (channel.name === WELCOME_CHANNEL ||
-                    normalizeChannelName(channel.name) === normalizeChannelName(WELCOME_CHANNEL))
-        );
-
-        if (welcomeChannel) {
-            const ownerTargetId = OWNER_USER_ID || member.guild.ownerId;
-            const ownerMention = `<@${ownerTargetId}>`;
-            const banner = getBannerAttachmentAndUrl();
-            const serverIconUrl = member.guild.iconURL({ size: 256 }) || null;
-
-            const welcomeEmbed = new EmbedBuilder()
-                .setColor('#071b3a')
-                .setTitle(`WELCOME TO ${SERVER_DISPLAY_NAME}`)
-                .setDescription(
-                    `- **NAME** ${member} | \`${member.user.username}\`\n` +
-                    `- **MEMBER** \`${member.guild.memberCount}\`\n\n` +
-                    `**OWNER**\n` +
-                    `- **WANTED** ${ownerMention}`
-                )
-                .setThumbnail(serverIconUrl)
-                .setTimestamp();
-
-            if (banner.imageUrl) {
-                welcomeEmbed.setImage(banner.imageUrl);
-            }
-
-            await welcomeChannel.send({
-                content: `${member}`,
-                embeds: [welcomeEmbed],
-                files: banner.files
+            return interaction.reply({
+                content: '🎵 BLACK MAFIA MUSIC PANEL',
+                components: [row]
             });
         }
-    } catch (error) {
-        console.error('Welcome Error:', error);
     }
 
-    await sendLog(
-        member.guild,
-        'member-join',
-        `دخل العضو السيرفر: ${member.user.tag}`
-    );
-});
+    if (interaction.isButton()) {
+        const queue = distube.getQueue(interaction.guildId);
 
-client.on('guildMemberRemove', async member => {
-    await sendLog(
-        member.guild,
-        'member-leave',
-        `غادر العضو السيرفر: ${member.user.tag}`
-    );
-});
+        if (!queue) {
+            return interaction.reply({
+                content: '❌ لا توجد أغنية تعمل حالياً.',
+                ephemeral: true
+            });
+        }
 
-client.on('guildMemberUpdate', async (oldMember, newMember) => {
-    if (oldMember.nickname !== newMember.nickname) {
-        await sendLog(
-            newMember.guild,
-            'nickname-log',
-            `تغير اسم ${newMember.user.tag}\nمن: ${oldMember.nickname || oldMember.user.username}\nإلى: ${newMember.nickname || newMember.user.username}`
-        );
-    }
+        try {
+            if (interaction.customId === 'music_pause') queue.pause();
+            if (interaction.customId === 'music_resume') queue.resume();
+            if (interaction.customId === 'music_skip') queue.skip();
+            if (interaction.customId === 'music_stop') queue.stop();
 
-    const oldRoles = oldMember.roles.cache;
-    const newRoles = newMember.roles.cache;
-
-    const added = newRoles.filter(role => !oldRoles.has(role.id));
-    const removed = oldRoles.filter(role => !newRoles.has(role.id));
-
-    for (const role of added.values()) {
-        await sendLog(
-            newMember.guild,
-            'member-role-update',
-            `تمت إضافة رتبة **${role.name}** إلى ${newMember.user.tag}`
-        );
-    }
-
-    for (const role of removed.values()) {
-        await sendLog(
-            newMember.guild,
-            'member-role-update',
-            `تمت إزالة رتبة **${role.name}** من ${newMember.user.tag}`
-        );
-    }
-
-    if (oldMember.user.avatar !== newMember.user.avatar) {
-        await sendLog(
-            newMember.guild,
-            'avatar-log',
-            `تغيرت صورة العضو ${newMember.user.tag}`
-        );
-    }
-
-    if (oldMember.communicationDisabledUntilTimestamp !==
-        newMember.communicationDisabledUntilTimestamp) {
-        await sendLog(
-            newMember.guild,
-            'member-timeout',
-            `تغيرت حالة التايم أوت للعضو ${newMember.user.tag}`
-        );
+            return interaction.reply({
+                content: '✅ تم تنفيذ الأمر.',
+                ephemeral: true
+            });
+        } catch {
+            return interaction.reply({
+                content: '❌ تعذر تنفيذ الأمر.',
+                ephemeral: true
+            });
+        }
     }
 });
 
-// ==========================================
-// MESSAGE LOGS
-// ==========================================
-
-client.on('messageDelete', async message => {
-    if (!message.guild || message.author?.bot) return;
-
-    await sendLog(
-        message.guild,
-        'message-delete',
-        `تم حذف رسالة من ${message.author?.tag || 'مجهول'} في ${message.channel}`
-    );
+distube.on('playSong', (queue, song) => {
+    queue.textChannel?.send({
+        embeds: [
+            embed('🎵 BLACK MAFIA MUSIC', `يتم تشغيل: **${song.name}**`)
+        ]
+    }).catch(() => {});
 });
 
-client.on('messageUpdate', async (oldMessage, newMessage) => {
-    if (!newMessage.guild || newMessage.author?.bot) return;
-    if (oldMessage.content === newMessage.content) return;
-
-    await sendLog(
-        newMessage.guild,
-        'message-edit',
-        `تم تعديل رسالة بواسطة ${newMessage.author?.tag}\nالقناة: ${newMessage.channel}\nقبل: ${oldMessage.content || 'غير متوفر'}\nبعد: ${newMessage.content || 'غير متوفر'}`
-    );
+distube.on('addSong', (queue, song) => {
+    queue.textChannel?.send(`✅ تمت إضافة **${song.name}** إلى قائمة الانتظار.`).catch(() => {});
 });
 
-// ==========================================
-// CHANNEL LOGS
-// ==========================================
-
-client.on('channelCreate', async channel => {
-    if (!channel.guild) return;
-
-    await sendLog(
-        channel.guild,
-        'channel-create',
-        `تم إنشاء قناة: **${channel.name}**`
-    );
+distube.on('error', (channel, error) => {
+    console.error('DisTube Error:', error);
+    channel?.send('❌ حدث خطأ أثناء تشغيل الموسيقى.').catch(() => {});
 });
-
-client.on('channelDelete', async channel => {
-    if (!channel.guild) return;
-
-    await sendLog(
-        channel.guild,
-        'channel-delete',
-        `تم حذف قناة: **${channel.name}**`
-    );
-});
-
-client.on('channelUpdate', async (oldChannel, newChannel) => {
-    if (!newChannel.guild) return;
-    if (oldChannel.name === newChannel.name) return;
-
-    await sendLog(
-        newChannel.guild,
-        'channel-update',
-        `تم تعديل اسم القناة من **${oldChannel.name}** إلى **${newChannel.name}**`
-    );
-});
-
-// ==========================================
-// ROLE LOGS
-// ==========================================
-
-client.on('roleCreate', async role => {
-    await sendLog(
-        role.guild,
-        'role-create',
-        `تم إنشاء رتبة: **${role.name}**`
-    );
-});
-
-client.on('roleDelete', async role => {
-    await sendLog(
-        role.guild,
-        'role-delete',
-        `تم حذف رتبة: **${role.name}**`
-    );
-});
-
-client.on('roleUpdate', async (oldRole, newRole) => {
-    if (oldRole.name === newRole.name) return;
-
-    await sendLog(
-        newRole.guild,
-        'role-update',
-        `تم تعديل اسم الرتبة من **${oldRole.name}** إلى **${newRole.name}**`
-    );
-});
-
-// ==========================================
-// VOICE LOGS + TEMP ROOMS
-// ==========================================
 
 client.on('voiceStateUpdate', async (oldState, newState) => {
-    const member = newState.member || oldState.member;
-    if (!member || member.user.bot) return;
+    const channel = newState.guild.channels.cache.find(
+        c => c.name === NAMES.temp && c.type === ChannelType.GuildVoice
+    );
 
-    const guild = newState.guild || oldState.guild;
+    if (newState.channelId === channel?.id) {
+        const created = await newState.guild.channels.create({
+            name: `غرفة ${newState.member.user.username}`,
+            type: ChannelType.GuildVoice,
+            parent: channel.parent
+        });
 
-    if (!oldState.channel && newState.channel) {
-        await sendLog(
-            guild,
-            'voice-join',
-            `دخل ${member.user.tag} إلى ${newState.channel.name}`
-        );
-    }
-
-    if (oldState.channel && !newState.channel) {
-        await sendLog(
-            guild,
-            'voice-leave',
-            `خرج ${member.user.tag} من ${oldState.channel.name}`
-        );
-    }
-
-    if (oldState.channel && newState.channel &&
-        oldState.channel.id !== newState.channel.id) {
-        await sendLog(
-            guild,
-            'voice-move',
-            `انتقل ${member.user.tag} من ${oldState.channel.name} إلى ${newState.channel.name}`
-        );
-    }
-
-    if (
-        newState.channel &&
-        newState.channel.name === TEMP_CHANNEL &&
-        newState.channel.parent
-    ) {
-        try {
-            const tempChannel = await guild.channels.create({
-                name: `غرفة-${member.user.username}`,
-                type: ChannelType.GuildVoice,
-                parent: newState.channel.parent.id,
-                permissionOverwrites: [
-                    {
-                        id: guild.roles.everyone.id,
-                        allow: [PermissionFlagsBits.ViewChannel],
-                        deny: []
-                    },
-                    {
-                        id: member.id,
-                        allow: [
-                            PermissionFlagsBits.ViewChannel,
-                            PermissionFlagsBits.Connect,
-                            PermissionFlagsBits.ManageChannels,
-                            PermissionFlagsBits.MoveMembers
-                        ]
-                    }
-                ],
-                reason: `${SERVER_DISPLAY_NAME} temporary voice room`
-            });
-
-            await member.voice.setChannel(tempChannel);
-        } catch (error) {
-            console.error('Temporary Room Error:', error);
-        }
+        await newState.member.voice.setChannel(created).catch(() => {});
     }
 
     if (
         oldState.channel &&
-        oldState.channel.name.startsWith('غرفة-') &&
+        oldState.channel.name.startsWith('غرفة ') &&
         oldState.channel.members.size === 0
     ) {
         await oldState.channel.delete().catch(() => {});
     }
 });
 
-// ==========================================
-// BAN / UNBAN LOGS
-// ==========================================
+async function fetchPrayerTimes() {
+    const now = timeRiyadh();
+    const date = now.date.split('-').reverse().join('-');
 
-client.on('guildBanAdd', async ban => {
-    await sendLog(
-        ban.guild,
-        'member-ban',
-        `تم حظر العضو: ${ban.user.tag}`
-    );
-});
+    const url =
+        `https://api.aladhan.com/v1/timingsByCity/${date}` +
+        '?city=Mecca&country=Saudi%20Arabia&method=4';
 
-client.on('guildBanRemove', async ban => {
-    await sendLog(
-        ban.guild,
-        'member-unban',
-        `تم فك الحظر عن: ${ban.user.tag}`
-    );
-});
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Prayer API unavailable');
 
-// ==========================================
-// SLASH COMMANDS
-// ==========================================
+    const data = await response.json();
+    if (data.code !== 200) throw new Error('Prayer API error');
 
-const commands = [
-    new SlashCommandBuilder()
-        .setName('setup')
-        .setDescription(`تجهيز رومات سيرفر ${SERVER_DISPLAY_NAME}`),
-
-    new SlashCommandBuilder()
-        .setName('add-channel')
-        .setDescription('إضافة روم واحد فقط بدون إعادة تجهيز السيرفر')
-        .addStringOption(option =>
-            option
-                .setName('name')
-                .setDescription('اسم الروم الجديد')
-                .setRequired(true)
-        )
-        .addStringOption(option =>
-            option
-                .setName('type')
-                .setDescription('نوع الروم')
-                .setRequired(true)
-                .addChoices(
-                    { name: 'كتابي (Text)', value: 'text' },
-                    { name: 'صوتي (Voice)', value: 'voice' }
-                )
-        )
-        .addStringOption(option =>
-            option
-                .setName('category')
-                .setDescription('اسم الكاتيجوري (اختياري)')
-                .setRequired(false)
-        )
-        .addBooleanOption(option =>
-            option
-                .setName('private')
-                .setDescription('هل الروم خاص؟ (اختياري)')
-                .setRequired(false)
-        ),
-
-    new SlashCommandBuilder()
-        .setName('panel')
-        .setDescription('إظهار لوحة الأغاني مع الخيارات الثلاثة تحت')
-].map(command => command.toJSON());
-
-// ==========================================
-// REGISTER COMMANDS
-// ==========================================
-
-async function registerCommands() {
-    const { TOKEN, CLIENT_ID, GUILD_ID } = process.env;
-
-    if (!TOKEN || !CLIENT_ID || !GUILD_ID) {
-        throw new Error('TOKEN or CLIENT_ID or GUILD_ID is missing in .env');
-    }
-
-    const rest = new REST({ version: '10' }).setToken(TOKEN);
-
-    await rest.put(
-        Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-        { body: commands }
-    );
-
-    console.log('Slash Commands Registered!');
+    return data.data.timings;
 }
 
-// ==========================================
-// INTERACTION RESPONSE HELPER
-// ==========================================
+async function startIslamicReminders() {
+    async function check() {
+        const now = timeRiyadh();
 
-async function replyPrivate(interaction, content) {
-    if (interaction.deferred) {
-        return interaction.editReply({ content });
-    }
+        let timings;
 
-    if (interaction.replied) {
-        return interaction.followUp({
-            content,
-            flags: MessageFlags.Ephemeral
-        });
-    }
-
-    return interaction.reply({
-        content,
-        flags: MessageFlags.Ephemeral
-    });
-}
-
-// ==========================================
-// ADD SINGLE CHANNEL HANDLER
-// ==========================================
-
-async function handleAddChannel(interaction) {
-    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-        return replyPrivate(interaction, 'ليس لديك صلاحية استخدام هذا الأمر.');
-    }
-
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
-    const guild = interaction.guild;
-    const rawName = interaction.options.getString('name').trim();
-    const type = interaction.options.getString('type');
-    const categoryName = interaction.options.getString('category')?.trim();
-    const isPrivate = interaction.options.getBoolean('private') || false;
-
-    const channelType = type === 'voice'
-        ? ChannelType.GuildVoice
-        : ChannelType.GuildText;
-
-    const overwrites = isPrivate ? getPrivateOverwrites(guild) : [];
-
-    let parentId = null;
-
-    if (categoryName) {
-        const targetNorm = normalizeChannelName(categoryName);
-        let category = guild.channels.cache.find(
-            ch =>
-                ch.type === ChannelType.GuildCategory &&
-                (ch.name === categoryName ||
-                    (targetNorm && normalizeChannelName(ch.name) === targetNorm))
-        );
-
-        if (!category) {
-            category = await getOrCreateCategory(guild, categoryName, overwrites);
-        }
-
-        if (category) {
-            parentId = category.id;
-        }
-    }
-
-    const targetChannelNorm = normalizeChannelName(rawName);
-    const existing = guild.channels.cache.find(
-        item =>
-            item.type === channelType &&
-            item.parentId === parentId &&
-            (item.name === rawName ||
-                (targetChannelNorm && normalizeChannelName(item.name) === targetChannelNorm))
-    );
-
-    if (existing) {
-        return interaction.editReply(`الروم **${existing.name}** موجود مسبقاً.`);
-    }
-
-    try {
-        const created = await guild.channels.create({
-            name: rawName,
-            type: channelType,
-            parent: parentId,
-            permissionOverwrites: overwrites,
-            reason: `Added single channel by ${interaction.user.tag}`
-        });
-
-        return interaction.editReply(
-            `تم إنشاء الروم **${created.name}** بنجاح${categoryName ? ` داخل **${categoryName}**` : ''}.`
-        );
-    } catch (error) {
-        console.error('Add Channel Error:', error);
-        return interaction.editReply(`تعذر إنشاء الروم: ${error.message}`);
-    }
-}
-
-// ==========================================
-// INTERACTION HANDLER
-// ==========================================
-
-client.on('interactionCreate', async interaction => {
-    try {
-        if (interaction.isChatInputCommand()) {
-            if (interaction.commandName === 'setup') {
-                await interaction.deferReply({
-                    flags: MessageFlags.Ephemeral
-                });
-
-                if (!interaction.memberPermissions?.has(
-                    PermissionFlagsBits.Administrator
-                )) {
-                    return interaction.editReply(
-                        'ليس لديك صلاحية استخدام هذا الأمر.'
-                    );
-                }
-
-                if (setupInProgress.has(interaction.guildId)) {
-                    return interaction.editReply(
-                        'عملية التجهيز تعمل بالفعل. انتظر حتى تنتهي.'
-                    );
-                }
-
-                try {
-                    await setupServer(interaction.guild);
-
-                    return interaction.editReply(
-                        `تم تجهيز رومات ${SERVER_DISPLAY_NAME} بنجاح.`
-                    );
-                } catch (error) {
-                    console.error('Setup Error:', error);
-
-                    return interaction.editReply(
-                        `حدث خطأ أثناء التجهيز: ${error.message}`
-                    ).catch(() => {});
-                }
-            }
-
-            if (interaction.commandName === 'add-channel') {
-                return handleAddChannel(interaction);
-            }
-
-            if (interaction.commandName === 'panel') {
-                await createMusicPanel(interaction.channel);
-                return replyPrivate(interaction, 'تم إرسال لوحة الأغاني في الروم.');
-            }
-        }
-
-        if (interaction.isButton()) {
-            const queue = distube.getQueue(interaction.guildId);
-
-            if (!queue) {
-                return replyPrivate(
-                    interaction,
-                    'لا توجد أغنية تعمل حالياً.'
-                );
-            }
-
-            switch (interaction.customId) {
-                case 'music_next': {
-                    if (!queue.songs || queue.songs.length <= 1) {
-                        return replyPrivate(interaction, 'لا توجد أغنية بعدها.');
-                    }
-                    queue.skip();
-                    return replyPrivate(interaction, '➡️ تم الانتقال للي بعدها.');
-                }
-
-                case 'music_stop_song': {
-                    queue.stop();
-                    previousSongsMap.delete(interaction.guildId);
-                    return replyPrivate(interaction, '⏹️ تم إيقاف الأغنية.');
-                }
-
-                case 'music_prev': {
-                    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-                    const res = await playPreviousSong(
-                        interaction.guildId,
-                        queue,
-                        interaction.member,
-                        interaction.channel
-                    );
-                    return interaction.editReply(res.message);
-                }
-            }
-        }
-    } catch (error) {
-        console.error('Interaction Error:', error);
-
-        if (error.code === 10062 || error.code === 40060) {
-            console.error(
-                'Interaction expired or was already acknowledged.'
-            );
+        try {
+            timings = await fetchPrayerTimes();
+        } catch (error) {
+            console.error('Prayer times:', error.message);
             return;
         }
 
-        if (interaction.isRepliable()) {
-            await replyPrivate(
-                interaction,
-                'حدث خطأ أثناء تنفيذ الأمر.'
-            ).catch(() => {});
+        const prayers = {
+            Fajr: 'الفجر',
+            Dhuhr: 'الظهر',
+            Asr: 'العصر',
+            Maghrib: 'المغرب',
+            Isha: 'العشاء'
+        };
+
+        for (const guild of client.guilds.cache.values()) {
+            const prayerChannel = textChannel(guild, NAMES.prayer);
+            const adhkarChannel = textChannel(guild, NAMES.adhkar);
+
+            for (const [key, arabic] of Object.entries(prayers)) {
+                const prayerTime = timings[key]?.substring(0, 5);
+                const stateKey = `${guild.id}-${now.date}-${key}`;
+
+                if (
+                    prayerChannel &&
+                    prayerTime === now.time &&
+                    !sentPrayer.has(stateKey)
+                ) {
+                    sentPrayer.add(stateKey);
+
+                    await prayerChannel.send({
+                        embeds: [
+                            embed(
+                                '🕌 حان وقت الصلاة',
+                                `حان الآن وقت صلاة **${arabic}** في مكة المكرمة.\n\nحيّ على الصلاة، حيّ على الفلاح.`
+                            )
+                        ]
+                    }).catch(() => {});
+                }
+            }
+
+            const adhkarKey = `${guild.id}-${now.date}`;
+
+            if (
+                adhkarChannel &&
+                now.time === '09:00' &&
+                !sentAdhkar.has(adhkarKey)
+            ) {
+                sentAdhkar.add(adhkarKey);
+
+                await adhkarChannel.send({
+                    embeds: [
+                        embed(
+                            '🌿 أذكار الصباح',
+                            'سبحان الله وبحمده، سبحان الله العظيم.\n\nاللهم اجعل هذا اليوم خيراً وبركة.'
+                        )
+                    ]
+                }).catch(() => {});
+            }
         }
     }
-});
 
-// ==========================================
-// READY & STARTUP
-// ==========================================
+    await check();
+    setInterval(check, 30000);
+}
 
-client.once('clientReady', async () => {
-    console.log(`Logged in as ${client.user.tag}`);
-
-    try {
-        await registerCommands();
-    } catch (error) {
-        console.error('Register Commands Error:', error);
-    }
-});
-
-process.on('unhandledRejection', error => {
-    console.error('Unhandled Rejection:', error);
-});
-
-process.on('uncaughtException', error => {
-    console.error('Uncaught Exception:', error);
-});
-
-if (!process.env.TOKEN) {
-    console.error('TOKEN is missing in .env');
+if (!TOKEN) {
+    console.error('❌ TOKEN غير موجود في متغيرات البيئة.');
     process.exit(1);
 }
 
-client.login(process.env.TOKEN);
+client.login(TOKEN);
