@@ -1,15 +1,17 @@
-{
-  "name": "black-mafia-bot",
+"name": "black-mafia-bot",
   "version": "1.0.0",
-  "description": "",
+  "description": "BLACK MAFIA Discord Bot",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22.22.2 <23"
+  },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",
     "@distube/youtube": "^1.1.0",
