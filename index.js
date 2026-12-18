@@ -39,10 +39,10 @@ const STORY_CHANNEL = 'حط-قصه-واسمعه';
 const PRAYER_CHANNEL = '🕌・مواقيت-الصلاة';
 const ADHKAR_CHANNEL = '﴿وَاذْكُر-رَبَّكَ-إِذَا-نَسِيتَ﴾';
 
-// اختياري: ضع ID الروم إذا كان اسم الروم في ديسكورد يختلف عن النص أعلاه
-const PRAYER_CHANNEL_ID = '';
-const ADHKAR_CHANNEL_ID = '';
-const STORY_CHANNEL_ID = '';
+// معرفات الرومات الثلاثة (تأكد من مطابقة الترتيب لروماتك في ديسكورد)
+const PRAYER_CHANNEL_ID = '1582500026733691057';
+const ADHKAR_CHANNEL_ID = '1582500023600677040';
+const STORY_CHANNEL_ID = '1582500008899379231';
 
 // الفاصل الزمني لنشر القصص الإسلامية تلقائيًا (بالساعات)
 const STORY_INTERVAL_HOURS = 24;
@@ -267,6 +267,7 @@ async function playTrackNow(voiceChannel, textChannel, member, queryOrUrl) {
         throw new Error('يجب أن تدخل روم صوتي أولاً.');
     }
 
+    // يضيف الأغنية إلى نهاية القائمة ولا يتخطى الأغنية الحالية.
     await distube.play(voiceChannel, queryOrUrl, {
         member,
         textChannel
@@ -451,6 +452,7 @@ async function sendIslamicReminders() {
         const prayerChannel = findTextChannel(guild, PRAYER_CHANNEL_ID, PRAYER_CHANNEL);
         const adhkarChannel = findTextChannel(guild, ADHKAR_CHANNEL_ID, ADHKAR_CHANNEL);
 
+        // أذكار الصباح الساعة 9:00 بتوقيت السعودية.
         const adhkarKey = `${guild.id}-${today}`;
 
         if (adhkarChannel && currentTime === '09:00' && !adhkarSent.has(adhkarKey)) {
@@ -483,6 +485,7 @@ async function sendIslamicReminders() {
         }
     }
 
+    // تنظيف سجلات الأيام السابقة حتى لا تكبر الذاكرة.
     for (const key of prayerSent) {
         if (!key.includes(today)) prayerSent.delete(key);
     }
